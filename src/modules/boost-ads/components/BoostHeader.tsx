@@ -1,6 +1,6 @@
 import React, { type RefObject } from 'react';
 import { 
-  Store, RefreshCw, Keyboard, Plus, Download, FolderDown 
+  Store, RefreshCw, Keyboard, Plus, Download, FolderDown, ArrowUpDown 
 } from 'lucide-react';
 import type { ShowroomItem } from '../../../types';
 
@@ -13,6 +13,7 @@ interface BoostHeaderProps {
   startModelInput: string;
   onStartModelInputChange: (val: string) => void;
   onReapplyModelSeries: () => void;
+  onAlternateNumbers?: () => void;
   hasImages: boolean;
   isProcessing: boolean;
   onOpenShortcuts: () => void;
@@ -31,6 +32,7 @@ export const BoostHeader: React.FC<BoostHeaderProps> = ({
   startModelInput,
   onStartModelInputChange,
   onReapplyModelSeries,
+  onAlternateNumbers,
   hasImages,
   isProcessing,
   onOpenShortcuts,
@@ -108,6 +110,19 @@ export const BoostHeader: React.FC<BoostHeaderProps> = ({
             <span>প্রয়োগ</span>
           </button>
         </div>
+
+        {/* Number Alternate / Swap Button */}
+        {hasImages && onAlternateNumbers && (
+          <button
+            type="button"
+            onClick={onAlternateNumbers}
+            className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl transition-all shadow-sm shadow-amber-600/20 flex items-center gap-1.5 cursor-pointer active:scale-95"
+            title="সিলেক্টেড বা সব ছবিতে ফোন নম্বর ক্রমান্বয়ে অদলবদল (Alternate) করুন (একটি ছবিতে উপরের নম্বর নিচে এবং নিচের নম্বর উপরে আসবে)"
+          >
+            <ArrowUpDown className="w-3.5 h-3.5" />
+            <span>নম্বর অল্টারনেট</span>
+          </button>
+        )}
       </div>
 
       {/* Right: Upload & Bulk Download Buttons */}
@@ -145,7 +160,7 @@ export const BoostHeader: React.FC<BoostHeaderProps> = ({
             <button
               onClick={onDownloadAllZip}
               disabled={isProcessing}
-              className="px-4 py-1.5 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white rounded-xl text-xs sm:text-sm font-bold shadow-md shadow-red-600/25 transition-all flex items-center gap-1.5 active:scale-98"
+              className="px-4 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs sm:text-sm font-bold shadow-md shadow-red-600/25 transition-all flex items-center gap-1.5 active:scale-98"
               title={`${activeShowroom.name} ফোল্ডারে সব ছবি মডেল নম্বর দিয়ে সেভ হবে`}
             >
               <FolderDown className="w-4 h-4" />

@@ -63,14 +63,28 @@ export interface CanvasRenderOptions {
   }) => void;
 }
 
-// High-performance In-Memory Image Cache (avoids GC thrashing & memory leaks)
+// Bounded LRU In-Memory Image Cache (prevents OOM/GC thrashing across 1,000-image sessions)
+const MAX_CACHED_IMAGES = 40;
 const imageCache = new Map<string, HTMLImageElement>();
 const loadingPromises = new Map<string, Promise<HTMLImageElement>>();
 
-export function getCachedImage(src: string): Promise<HTMLImageElement> {
+export function getCachedImage(src: string, bypassCache: boolean = false): Promise<HTMLImageElement> {
   const cached = imageCache.get(src);
   if (cached && cached.complete && cached.naturalWidth > 0) {
+    // Refresh LRU recency by moving key to the end of Map
+    imageCache.delete(src);
+    imageCache.set(src, cached);
     return Promise.resolve(cached);
+  }
+
+  if (bypassCache) {
+    return new Promise<HTMLImageElement>((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => resolve(img);
+      img.onerror = (err) => reject(err);
+      img.src = src;
+    });
   }
 
   const existingPromise = loadingPromises.get(src);
@@ -82,6 +96,20 @@ export function getCachedImage(src: string): Promise<HTMLImageElement> {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
+      // Evict oldest entry when LRU capacity is exceeded (prefer evicting blob: photos over small showroom logos)
+      if (imageCache.size >= MAX_CACHED_IMAGES) {
+        let evictedKey: string | undefined;
+        for (const k of imageCache.keys()) {
+          if (k.startsWith('blob:')) {
+            evictedKey = k;
+            break;
+          }
+        }
+        const keyToDelete = evictedKey ?? imageCache.keys().next().value;
+        if (keyToDelete) {
+          imageCache.delete(keyToDelete);
+        }
+      }
       imageCache.set(src, img);
       loadingPromises.delete(src);
       resolve(img);
@@ -179,10 +207,10 @@ export async function renderAdCanvas(
     } catch {}
   }
 
-  // 1. Load Main Furniture Image (from in-memory cache)
+  // 1. Load Main Furniture Image (bypass LRU cache during bulk export so 1,000 exports don't fill RAM)
   let img: HTMLImageElement;
   try {
-    img = await getCachedImage(imageItem.url);
+    img = await getCachedImage(imageItem.url, isExporting);
   } catch (err) {
     console.warn('Failed to load main image from URL:', imageItem.url, err);
     return;
@@ -298,7 +326,8 @@ export async function renderAdCanvas(
     cutPriceVal = formatBdNumber(autoCut);
   }
 
-  const phoneLines = showroom.numbers ? showroom.numbers.split('\n').filter(Boolean) : [];
+  const effectiveNumbers = imageItem.customNumbers || imageItem.settings?.customNumbers || showroom.numbers;
+  const phoneLines = effectiveNumbers ? effectiveNumbers.split('\n').map((s: string) => s.trim()).filter(Boolean) : [];
 
   // Font styling helper
   const getFontStyle = (size: number) => {

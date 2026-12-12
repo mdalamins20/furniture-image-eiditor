@@ -289,6 +289,31 @@ export const EditorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   const [isSavedToStorage, setIsSavedToStorage] = useState(true);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const recordSnapshotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Refs for stable callbacks & unmount memory cleanup
+  const previewUrlsRef = useRef<string[]>(previewUrls);
+  const mainImagesLenRef = useRef<number>(mainImages.length);
+  const selectedIndicesRef = useRef<Set<number>>(selectedIndices);
+  const previewIndexRef = useRef<number>(previewIndex);
+  const showroomsRef = useRef<ShowroomItem[]>(showrooms);
+
+  useEffect(() => { previewUrlsRef.current = previewUrls; }, [previewUrls]);
+  useEffect(() => { mainImagesLenRef.current = mainImages.length; }, [mainImages.length]);
+  useEffect(() => { selectedIndicesRef.current = selectedIndices; }, [selectedIndices]);
+  useEffect(() => { previewIndexRef.current = previewIndex; }, [previewIndex]);
+  useEffect(() => { showroomsRef.current = showrooms; }, [showrooms]);
+
+  // Revoke all remaining Blob Object URLs when EditorProvider unmounts to prevent RAM leaks
+  useEffect(() => {
+    return () => {
+      previewUrlsRef.current.forEach(u => {
+        if (u && u.startsWith('blob:')) URL.revokeObjectURL(u);
+      });
+      if (recordSnapshotTimerRef.current) clearTimeout(recordSnapshotTimerRef.current);
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    };
+  }, []);
 
   // Asynchronously resolve large logo from IndexedDB if stored there
   useEffect(() => {
@@ -363,15 +388,19 @@ export const EditorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     brightness, contrast, saturation, warmth, downloadFormat
   ]);
 
-  // Unified auto-save effect with debounce
+  // Unified auto-save effect with debounce (no synchronous setState inside effect to avoid double renders)
+  const isFirstConfigMountRef = useRef(true);
   useEffect(() => {
-    setIsSavedToStorage(false);
+    if (isFirstConfigMountRef.current) {
+      isFirstConfigMountRef.current = false;
+      return;
+    }
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
 
     saveTimerRef.current = setTimeout(() => {
       savePersistedConfig(buildCurrentConfig());
       setIsSavedToStorage(true);
-    }, 250);
+    }, 350);
 
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -446,7 +475,6 @@ export const EditorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const isRestoringRef = useRef(false);
-  const recordSnapshotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const getCurrentSnapshot = useCallback((): EditorSnapshot => ({
     imageSettings: [...imageSettings],
@@ -787,8 +815,8 @@ export const EditorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }
   }, []);
 
-  // Core logic to handle multi-select batch updating with zero input lag
-  const updateSetting = <K extends keyof ImageSetting>(key: K, value: ImageSetting[K], globalSetter?: Function) => {
+  // Core logic to handle multi-select batch updating with zero input lag (stable memoized callback)
+  const updateSetting = useCallback(<K extends keyof ImageSetting>(key: K, value: ImageSetting[K], globalSetter?: Function) => {
     if (!isRestoringRef.current) {
       if (!recordSnapshotTimerRef.current) {
         const snap = cloneSnapshot(getCurrentSnapshotRef.current());
@@ -808,20 +836,25 @@ export const EditorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     // Synchronize to global default state so user preferences are always persisted
     syncGlobalState(key, value);
 
+    const activeSelected = selectedIndicesRef.current;
+    const activePreviewIdx = previewIndexRef.current;
+
     setImageSettings(prev => {
       const newSettings = [...prev];
-      if (selectedIndices.size > 0) {
-        selectedIndices.forEach(idx => {
-          newSettings[idx] = { ...(newSettings[idx] || {}), [key]: value } as any;
+      if (activeSelected.size > 0) {
+        activeSelected.forEach(idx => {
+          if (idx >= 0 && idx < newSettings.length) {
+            newSettings[idx] = { ...(newSettings[idx] || {}), [key]: value } as any;
+          }
         });
-      } else if (previewIndex >= 0 && previewIndex < newSettings.length) {
-        newSettings[previewIndex] = { ...(newSettings[previewIndex] || {}), [key]: value } as any;
+      } else if (activePreviewIdx >= 0 && activePreviewIdx < newSettings.length) {
+        newSettings[activePreviewIdx] = { ...(newSettings[activePreviewIdx] || {}), [key]: value } as any;
       }
       return newSettings;
     });
-  };
+  }, [syncGlobalState]);
 
-  const updateSettingsBatch = (updates: Partial<ImageSetting>, globalSetters?: Record<string, (val: any) => void>) => {
+  const updateSettingsBatch = useCallback((updates: Partial<ImageSetting>, globalSetters?: Record<string, (val: any) => void>) => {
     if (!isRestoringRef.current) {
       const snap = cloneSnapshot(getCurrentSnapshotRef.current());
       pastRef.current = [...pastRef.current.slice(-29), snap];
@@ -843,24 +876,30 @@ export const EditorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       syncGlobalState(k as keyof ImageSetting, val);
     });
 
+    const activeSelected = selectedIndicesRef.current;
+    const activePreviewIdx = previewIndexRef.current;
+
     setImageSettings(prev => {
       const newSettings = [...prev];
-      if (selectedIndices.size > 0) {
-        selectedIndices.forEach(idx => {
-          newSettings[idx] = { ...(newSettings[idx] || {}), ...updates } as any;
+      if (activeSelected.size > 0) {
+        activeSelected.forEach(idx => {
+          if (idx >= 0 && idx < newSettings.length) {
+            newSettings[idx] = { ...(newSettings[idx] || {}), ...updates } as any;
+          }
         });
-      } else if (previewIndex >= 0 && previewIndex < newSettings.length) {
-        newSettings[previewIndex] = { ...(newSettings[previewIndex] || {}), ...updates } as any;
+      } else if (activePreviewIdx >= 0 && activePreviewIdx < newSettings.length) {
+        newSettings[activePreviewIdx] = { ...(newSettings[activePreviewIdx] || {}), ...updates } as any;
       }
       return newSettings;
     });
-  };
+  }, [syncGlobalState]);
 
-  const removeImage = (indexToRemove: number) => {
+  const removeImage = useCallback((indexToRemove: number) => {
     startTransition(() => {
+      const currentLen = mainImagesLenRef.current;
       // Release memory for the preview URL
-      const urlToRevoke = previewUrls[indexToRemove];
-      if (urlToRevoke) URL.revokeObjectURL(urlToRevoke);
+      const urlToRevoke = previewUrlsRef.current[indexToRemove];
+      if (urlToRevoke && urlToRevoke.startsWith('blob:')) URL.revokeObjectURL(urlToRevoke);
 
       setMainImages(prev => prev.filter((_, i) => i !== indexToRemove));
       setPreviewUrls(prev => prev.filter((_, i) => i !== indexToRemove));
@@ -872,9 +911,9 @@ export const EditorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           if (idx < indexToRemove) newSet.add(idx);
           if (idx > indexToRemove) newSet.add(idx - 1);
         });
-        if (newSet.size === 0 && mainImages.length > 1) {
+        if (newSet.size === 0 && currentLen > 1) {
           // If we deleted the only selected image, select the closest one
-          const nextIdx = Math.min(indexToRemove, mainImages.length - 2);
+          const nextIdx = Math.min(indexToRemove, currentLen - 2);
           if (nextIdx >= 0) newSet.add(nextIdx);
         }
         return newSet;
@@ -882,7 +921,7 @@ export const EditorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
       setPreviewIndex(prev => {
         if (prev === indexToRemove) {
-          return Math.min(indexToRemove, mainImages.length - 2) >= 0 ? Math.min(indexToRemove, mainImages.length - 2) : 0;
+          return Math.min(indexToRemove, currentLen - 2) >= 0 ? Math.min(indexToRemove, currentLen - 2) : 0;
         }
         if (prev > indexToRemove) {
           return prev - 1;
@@ -890,7 +929,7 @@ export const EditorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         return prev;
       });
     });
-  };
+  }, []);
 
   const cancelProcessingRef = useRef(false);
 
@@ -936,13 +975,14 @@ export const EditorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     setPreviewIndex(0);
     setSelectedIndices(new Set([0]));
 
+    const activeShowrooms = showroomsRef.current;
     const newSettings: ImageSetting[] = uploadFiles.map(file => {
       const fName = file.name.toLowerCase().replace(/\.[^/.]+$/, "").trim();
-      let matchedShowroom = showrooms.find(s => s.name.toLowerCase().trim() === fName);
+      let matchedShowroom = activeShowrooms.find(s => s.name.toLowerCase().trim() === fName);
       if (!matchedShowroom) {
         const fNameStripped = fName.replace(/\s*\(\d+\)\s*$/, "").trim();
         if (fNameStripped.length >= 3) {
-          matchedShowroom = showrooms.find(s => s.name.toLowerCase().trim() === fNameStripped);
+          matchedShowroom = activeShowrooms.find(s => s.name.toLowerCase().trim() === fNameStripped);
         }
       }
 
@@ -955,7 +995,7 @@ export const EditorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         isWatermarkPosManual: false,
         numberText: matchedShowroom ? matchedShowroom.numbers : numberText,
         logoUrl: matchedShowroom ? (matchedShowroom.logoUrl || (matchedShowroom.file ? `/logos/${matchedShowroom.file}` : undefined)) : (logoUrl || undefined),
-        assignedShowroom: matchedShowroom || (selectedShowroom ? showrooms.find(s => s.name === selectedShowroom) : undefined),
+        assignedShowroom: matchedShowroom || (selectedShowroom ? activeShowrooms.find(s => s.name === selectedShowroom) : undefined),
         fontFamily,
         fontWeight,
         fontStyle,
@@ -1002,9 +1042,10 @@ export const EditorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
     const startTime = Date.now();
     const positions: any[] = new Array(total);
-    const optimizedFiles: File[] = new Array(total);
-    const optimizedUrls: string[] = new Array(total);
+    const optimizedFiles: (File | undefined)[] = new Array(total);
+    const optimizedUrls: (string | undefined)[] = new Array(total);
     let done = 0;
+    let lastUiUpdateTime = 0;
 
     try {
       // Concurrency worker pool: analyze & optimize up to 6 images simultaneously in parallel for 10x faster speed!
@@ -1016,7 +1057,6 @@ export const EditorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           if (cancelProcessingRef.current) break;
           const i = nextIndex++;
           const file = uploadFiles[i];
-          setCurrentProcessingFile(file.name);
 
           // 1. Strip all metadata (EXIF/GPS), standardize resolution (max 1920px), compress with high fidelity
           const opt = await optimizeClientImage(file, 1920, 0.88);
@@ -1028,43 +1068,64 @@ export const EditorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           positions[i] = pos;
 
           done++;
-          const remaining = total - done;
-          const elapsedSec = (Date.now() - startTime) / 1000;
-          const avgPerItem = elapsedSec / done;
-          const estLeft = Math.max(0, Math.round(remaining * avgPerItem));
+          const now = Date.now();
+          // Throttle React progress updates to max ~12 FPS to eliminate re-render storm on 1,000 images
+          if (done === total || now - lastUiUpdateTime >= 85) {
+            lastUiUpdateTime = now;
+            const remaining = total - done;
+            const elapsedSec = Math.max(0.01, (now - startTime) / 1000);
+            const avgPerItem = elapsedSec / done;
+            const estLeft = Math.max(0, Math.round(remaining * avgPerItem));
 
-          setProcessedCount(done);
-          setRemainingCount(remaining);
-          setEstimatedSeconds(estLeft);
-          setProcessingProgress(Math.min(95, Math.round((done / total) * 90)));
-          setProcessingStepText(`অপ্টিমাইজ ও সাজানো হচ্ছে (${done}/${total}): ${opt.file.name}`);
+            setCurrentProcessingFile(opt.file.name);
+            setProcessedCount(done);
+            setRemainingCount(remaining);
+            setEstimatedSeconds(estLeft);
+            setProcessingProgress(Math.min(95, Math.round((done / total) * 90)));
+            setProcessingStepText(`অপ্টিমাইজ ও সাজানো হচ্ছে (${done}/${total}): ${opt.file.name}`);
+          }
         }
       };
 
       await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
-      // Update with lightweight optimized images and clean URLs (freeing original heavy raw buffers)
-      setMainImages(optimizedFiles);
-      setPreviewUrls(prev => {
-        prev.forEach(u => URL.revokeObjectURL(u));
-        return optimizedUrls;
-      });
+      // Safely merge optimized files with originals for any skipped items (prevents sparse undefined arrays on Skip!)
+      const finalFiles: File[] = new Array(total);
+      const finalUrls: string[] = new Array(total);
+      for (let i = 0; i < total; i++) {
+        if (optimizedFiles[i] && optimizedUrls[i]) {
+          finalFiles[i] = optimizedFiles[i]!;
+          finalUrls[i] = optimizedUrls[i]!;
+          // Revoke the temporary raw URL since it has been replaced by the optimized URL
+          if (newUrls[i] && newUrls[i] !== optimizedUrls[i]) {
+            URL.revokeObjectURL(newUrls[i]);
+          }
+        } else {
+          // Skipped item: preserve original file and its valid Object URL
+          finalFiles[i] = uploadFiles[i];
+          finalUrls[i] = newUrls[i];
+        }
+      }
+
+      // Update with lightweight optimized images and clean URLs
+      setMainImages(finalFiles);
+      setPreviewUrls(finalUrls);
 
       setImageSettings(curr => {
         const updated = [...curr];
         for (let i = 0; i < positions.length; i++) {
-          if (updated[i]) {
+          if (updated[i] && positions[i]) {
             updated[i] = {
               ...updated[i],
               logoPos: positions[i]?.logoPos || { x: 10, y: 10 },
-              numberPos: positions[i]?.numberPos || { x: 50, y: 88 }
+              numberPos: positions[i]?.numberPos || defaultNumberPos
             };
           }
         }
         return updated;
       });
 
-      // Quick finish with preloaded preview
+      // Quick finish with preloaded preview (using valid finalUrls[0], NOT revoked newUrls[0])
       let isFinished = false;
       const finishProcessing = () => {
         if (isFinished) return;
@@ -1076,19 +1137,19 @@ export const EditorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         setProcessingStepText('সব প্রস্তুত! ক্যানভাস সাজানো হচ্ছে...');
         setTimeout(() => {
           setIsProcessing(false);
-        }, 150);
+        }, 120);
       };
 
       const firstImg = new Image();
       firstImg.onload = finishProcessing;
       firstImg.onerror = finishProcessing;
-      firstImg.src = newUrls[0] || '';
-      setTimeout(finishProcessing, 300);
+      firstImg.src = finalUrls[0] || '';
+      setTimeout(finishProcessing, 250);
     } catch {
       setIsProcessing(false);
     }
   }, [
-    recordSnapshot, numberText, logoUrl,
+    recordSnapshot, defaultNumberPos, defaultWatermarkPos, numberText, logoUrl,
     selectedShowroom, fontFamily, fontWeight, fontStyle, textDecoration, textTransform,
     numberColor, numberBgColor, numberSize, padX, padY, customRadius, numberStyle,
     numberOutlineThickness, numberOutlineBlur, logoSize, enableLogoShadow, logoShadowColor,
@@ -1245,99 +1306,120 @@ export const EditorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     ctx.fillText('Furniture Studio — প্রিমিয়াম লিভিং কালেকশন', 640, 250);
 
     canvas.toBlob((blob) => {
+      canvas.width = 0;
+      canvas.height = 0;
       if (!blob) return;
       const demoFile = new File([blob], 'Furniture Sample.jpg', { type: 'image/jpeg' });
       handleUpload([demoFile]);
     }, 'image/jpeg', 0.95);
   }, [handleUpload]);
 
+  const contextValue = useMemo(() => ({
+    mainImages, setMainImages,
+    previewUrls, setPreviewUrls,
+    imageSettings, setImageSettings,
+    selectedShowroom, setSelectedShowroom,
+    showrooms, setShowrooms,
+    refreshShowrooms,
+    isAuthModalOpen, setIsAuthModalOpen,
+    isShowroomManagerOpen, setIsShowroomManagerOpen,
+    logo, setLogo,
+    logoUrl, setLogoUrl,
+    numberText, setNumberText,
+    isProcessing, setIsProcessing,
+    processingProgress, setProcessingProgress,
+    processingStepText, setProcessingStepText,
+    processedCount,
+    remainingCount,
+    estimatedSeconds,
+    currentProcessingFile,
+    previewIndex, setPreviewIndex,
+    selectedIndices, setSelectedIndices,
+    downloadFormat, setDownloadFormat,
+    activeTab, setActiveTab,
+    activeElement, setActiveElement,
+    isFontDropdownOpen, setIsFontDropdownOpen,
+    fontFamily, setFontFamily,
+    logoSize, setLogoSize,
+    enableLogoShadow, setEnableLogoShadow,
+    logoShadowColor, setLogoShadowColor,
+    logoShadowBlur, setLogoShadowBlur,
+    logoShadowIntensity, setLogoShadowIntensity,
+    numberColor, setNumberColor,
+    numberBgColor, setNumberBgColor,
+    numberSize, setNumberSize,
+    letterSpacing, setLetterSpacing,
+    lineHeight, setLineHeight,
+    fontWeight, setFontWeight,
+    fontStyle, setFontStyle,
+    textDecoration, setTextDecoration,
+    textTransform, setTextTransform,
+    padX, setPadX,
+    padY, setPadY,
+    customRadius, setCustomRadius,
+    brightness, setBrightness,
+    contrast, setContrast,
+    saturation, setSaturation,
+    warmth, setWarmth,
+    numberStyle, setNumberStyle,
+    numberOutlineThickness, setNumberOutlineThickness,
+    numberOutlineBlur, setNumberOutlineBlur,
+    enableWatermark, setEnableWatermark,
+    watermarkText, setWatermarkText,
+    watermarkStyle, setWatermarkStyle,
+    watermarkOpacity, setWatermarkOpacity,
+    watermarkSize, setWatermarkSize,
+    watermarkColor, setWatermarkColor,
+    watermarkFontFamily, setWatermarkFontFamily,
+    watermarkFontWeight, setWatermarkFontWeight,
+    watermarkFontStyle, setWatermarkFontStyle,
+    watermarkTextDecoration, setWatermarkTextDecoration,
+    watermarkTextTransform, setWatermarkTextTransform,
+    watermarkLetterSpacing, setWatermarkLetterSpacing,
+    watermarkCustomAngle, setWatermarkCustomAngle,
+    watermarkIsGrid, setWatermarkIsGrid,
+    watermarkGridSpacing, setWatermarkGridSpacing,
+    defaultLogoPos, setDefaultLogoPos,
+    defaultNumberPos, setDefaultNumberPos,
+    defaultWatermarkPos, setDefaultWatermarkPos,
+    isSavedToStorage,
+    resetToDefaults,
+    updateSetting,
+    updateSettingsBatch,
+    removeImage,
+    handleUpload,
+    skipProcessing,
+    loadDemoSample,
+    canUndo,
+    canRedo,
+    undo,
+    redo,
+    recordSnapshot,
+    autoDetectPlacement,
+    isDetectingPlacement,
+    geminiApiKey: geminiApiKeyState,
+    setGeminiApiKey: handleSetGeminiApiKey
+  }), [
+    mainImages, previewUrls, imageSettings, selectedShowroom, showrooms, refreshShowrooms,
+    isAuthModalOpen, isShowroomManagerOpen, logo, logoUrl, numberText,
+    isProcessing, processingProgress, processingStepText, processedCount, remainingCount,
+    estimatedSeconds, currentProcessingFile, previewIndex, selectedIndices, downloadFormat,
+    activeTab, setActiveTab, activeElement, setActiveElement, isFontDropdownOpen,
+    fontFamily, logoSize, enableLogoShadow, logoShadowColor, logoShadowBlur, logoShadowIntensity,
+    numberColor, numberBgColor, numberSize, letterSpacing, lineHeight, fontWeight, fontStyle,
+    textDecoration, textTransform, padX, padY, customRadius, brightness, contrast, saturation, warmth,
+    numberStyle, numberOutlineThickness, numberOutlineBlur, enableWatermark, watermarkText,
+    watermarkStyle, watermarkOpacity, watermarkSize, watermarkColor, watermarkFontFamily,
+    watermarkFontWeight, watermarkFontStyle, watermarkTextDecoration, watermarkTextTransform,
+    watermarkLetterSpacing, watermarkCustomAngle, watermarkIsGrid, watermarkGridSpacing,
+    defaultLogoPos, defaultNumberPos, defaultWatermarkPos, isSavedToStorage,
+    resetToDefaults, updateSetting, updateSettingsBatch, removeImage, handleUpload,
+    skipProcessing, loadDemoSample, canUndo, canRedo, undo, redo, recordSnapshot,
+    autoDetectPlacement, isDetectingPlacement, geminiApiKeyState, handleSetGeminiApiKey
+  ]);
+
   return (
-    <EditorContext.Provider value={{
-      mainImages, setMainImages,
-      previewUrls, setPreviewUrls,
-      imageSettings, setImageSettings,
-      selectedShowroom, setSelectedShowroom,
-      showrooms, setShowrooms,
-      refreshShowrooms,
-      isAuthModalOpen, setIsAuthModalOpen,
-      isShowroomManagerOpen, setIsShowroomManagerOpen,
-      logo, setLogo,
-      logoUrl, setLogoUrl,
-      numberText, setNumberText,
-      isProcessing, setIsProcessing,
-      processingProgress, setProcessingProgress,
-      processingStepText, setProcessingStepText,
-      processedCount,
-      remainingCount,
-      estimatedSeconds,
-      currentProcessingFile,
-      previewIndex, setPreviewIndex,
-      selectedIndices, setSelectedIndices,
-      downloadFormat, setDownloadFormat,
-      activeTab, setActiveTab,
-      activeElement, setActiveElement,
-      isFontDropdownOpen, setIsFontDropdownOpen,
-      fontFamily, setFontFamily,
-      logoSize, setLogoSize,
-      enableLogoShadow, setEnableLogoShadow,
-      logoShadowColor, setLogoShadowColor,
-      logoShadowBlur, setLogoShadowBlur,
-      logoShadowIntensity, setLogoShadowIntensity,
-      numberColor, setNumberColor,
-      numberBgColor, setNumberBgColor,
-      numberSize, setNumberSize,
-      letterSpacing, setLetterSpacing,
-      lineHeight, setLineHeight,
-      fontWeight, setFontWeight,
-      fontStyle, setFontStyle,
-      textDecoration, setTextDecoration,
-      textTransform, setTextTransform,
-      padX, setPadX,
-      padY, setPadY,
-      customRadius, setCustomRadius,
-      brightness, setBrightness,
-      contrast, setContrast,
-      saturation, setSaturation,
-      warmth, setWarmth,
-      numberStyle, setNumberStyle,
-      numberOutlineThickness, setNumberOutlineThickness,
-      numberOutlineBlur, setNumberOutlineBlur,
-      enableWatermark, setEnableWatermark,
-      watermarkText, setWatermarkText,
-      watermarkStyle, setWatermarkStyle,
-      watermarkOpacity, setWatermarkOpacity,
-      watermarkSize, setWatermarkSize,
-      watermarkColor, setWatermarkColor,
-      watermarkFontFamily, setWatermarkFontFamily,
-      watermarkFontWeight, setWatermarkFontWeight,
-      watermarkFontStyle, setWatermarkFontStyle,
-      watermarkTextDecoration, setWatermarkTextDecoration,
-      watermarkTextTransform, setWatermarkTextTransform,
-      watermarkLetterSpacing, setWatermarkLetterSpacing,
-      watermarkCustomAngle, setWatermarkCustomAngle,
-      watermarkIsGrid, setWatermarkIsGrid,
-      watermarkGridSpacing, setWatermarkGridSpacing,
-      defaultLogoPos, setDefaultLogoPos,
-      defaultNumberPos, setDefaultNumberPos,
-      defaultWatermarkPos, setDefaultWatermarkPos,
-      isSavedToStorage,
-      resetToDefaults,
-      updateSetting,
-      updateSettingsBatch,
-      removeImage,
-      handleUpload,
-      skipProcessing,
-      loadDemoSample,
-      canUndo,
-      canRedo,
-      undo,
-      redo,
-      recordSnapshot,
-      autoDetectPlacement,
-      isDetectingPlacement,
-      geminiApiKey: geminiApiKeyState,
-      setGeminiApiKey: handleSetGeminiApiKey
-    }}>
+    <EditorContext.Provider value={contextValue}>
       {children}
     </EditorContext.Provider>
   );

@@ -43,6 +43,7 @@ export interface AdImageSettings {
   customCutPriceColor?: string;
   customActualPriceColor?: string;
   customPhoneColor?: string;
+  customNumbers?: string;
   actualPriceScale?: number;
   enableLogoShadow?: boolean;
   logoShadowColor?: string;
@@ -61,6 +62,7 @@ export interface AdImageItem {
   cardPos?: { x: number; y: number };
   logoPos?: { x: number; y: number };
   pricePos?: { x: number; y: number };
+  customNumbers?: string;
   settings?: AdImageSettings;
 }
 

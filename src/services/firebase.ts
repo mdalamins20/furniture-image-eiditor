@@ -1,8 +1,12 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { getFirestore, enableIndexedDbPersistence } from 'firebase/firestore';
-import { getStorage } from 'firebase/storage';
-import { getAnalytics, isSupported } from 'firebase/analytics';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore
+} from 'firebase/firestore';
 
 // Safe environment configuration with fallback
 const firebaseConfig = {
@@ -24,26 +28,40 @@ const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
-export const db = getFirestore(app);
-export const storage = getStorage(app);
 
-// Safe Analytics Initialization
-if (typeof window !== 'undefined' && isFirebaseConfigured) {
-  isSupported().then((supported) => {
-    if (supported) {
-      getAnalytics(app);
-    }
-  }).catch(() => {});
-}
-
-// Enable offline persistence for Firestore if supported in browser
-if (typeof window !== 'undefined' && isFirebaseConfigured) {
-  try {
-    enableIndexedDbPersistence(db).catch(() => {
-      // Persistence can fail if multiple tabs are open; safely ignored
+// Modern Firebase v13 persistent multi-tab local cache (replaces deprecated enableIndexedDbPersistence)
+let firestoreInstance: Firestore;
+try {
+  if (typeof window !== 'undefined' && isFirebaseConfigured) {
+    firestoreInstance = initializeFirestore(app, {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager()
+      })
     });
-  } catch {
-    // Ignore offline persistence setup errors
+  } else {
+    firestoreInstance = getFirestore(app);
+  }
+} catch {
+  // Fallback if Firestore was already initialized (e.g. during HMR)
+  firestoreInstance = getFirestore(app);
+}
+export const db = firestoreInstance;
+
+// Deferred Analytics Initialization (bundle-defer-third-party: never blocks initial paint)
+if (typeof window !== 'undefined' && isFirebaseConfigured) {
+  const initAnalytics = () => {
+    import('firebase/analytics')
+      .then(({ getAnalytics, isSupported }) =>
+        isSupported().then((supported) => {
+          if (supported) getAnalytics(app);
+        })
+      )
+      .catch(() => {});
+  };
+  if ('requestIdleCallback' in window) {
+    (window as unknown as { requestIdleCallback: (cb: () => void) => void }).requestIdleCallback(initAnalytics);
+  } else {
+    setTimeout(initAnalytics, 1500);
   }
 }
 

@@ -21,7 +21,7 @@ export default function PhotoCardModule() {
 
         {/* Icon Illustration */}
         <div className="relative mb-6">
-          <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-3xl bg-gradient-to-tr from-amber-500 via-orange-500 to-amber-600 flex items-center justify-center text-white shadow-[0_12px_32px_rgba(217,119,6,0.35)]">
+          <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-3xl bg-amber-600 flex items-center justify-center text-white shadow-[0_12px_32px_rgba(217,119,6,0.3)]">
             <Layers className="w-10 h-10 sm:w-12 sm:h-12" />
           </div>
           <div className="absolute -top-2 -right-2 w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center shadow-md">

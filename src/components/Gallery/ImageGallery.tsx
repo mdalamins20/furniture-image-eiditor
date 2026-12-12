@@ -14,7 +14,6 @@ interface GalleryCardProps {
   warmth?: number;
   onSelect: (idx: number, e: React.MouseEvent) => void;
   onDelete: (idx: number, e: React.MouseEvent) => void;
-  cardRef: (el: HTMLDivElement | null) => void;
 }
 
 const GalleryCard = React.memo(function GalleryCard({
@@ -29,11 +28,12 @@ const GalleryCard = React.memo(function GalleryCard({
   warmth = 0,
   onSelect,
   onDelete,
-  cardRef
 }: GalleryCardProps) {
+  const hasCustomFilter = brightness !== 100 || contrast !== 100 || saturation !== 100 || warmth !== 0;
+
   return (
     <div 
-      ref={cardRef}
+      data-gallery-idx={idx}
       onClick={(e) => onSelect(idx, e)}
       style={{ contentVisibility: 'auto', containIntrinsicSize: '90px' }}
       className={`relative cursor-pointer rounded-xl overflow-hidden border-2 transition-all group shrink-0 w-20 h-20 sm:w-24 sm:h-24 lg:w-full lg:h-auto ${
@@ -50,12 +50,13 @@ const GalleryCard = React.memo(function GalleryCard({
           <img
             src={previewUrl}
             className="w-full h-full object-cover"
-            style={{
+            style={hasCustomFilter ? {
               filter: `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturation}%) sepia(${warmth}%)`
-            }}
+            } : undefined}
             draggable={false}
             alt={`Thumbnail ${idx + 1}`}
             loading="lazy"
+            decoding="async"
           />
         ) : (
           <div className="w-full h-full bg-gray-200 animate-pulse rounded-[10px]" />
@@ -114,11 +115,11 @@ export default function ImageGallery() {
     previewIndex, setPreviewIndex, removeImage
   } = useEditorContext();
 
-  const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
-  // Automatically scroll the gallery to bring the active image thumbnail into view
+  // Automatically scroll the gallery to bring the active image thumbnail into view without breaking React.memo
   useEffect(() => {
-    const activeEl = itemRefs.current[previewIndex];
+    const activeEl = listRef.current?.querySelector<HTMLDivElement>(`[data-gallery-idx="${previewIndex}"]`);
     if (activeEl) {
       activeEl.scrollIntoView({
         behavior: 'smooth',
@@ -157,7 +158,7 @@ export default function ImageGallery() {
           গ্যালারি ({mainImages.length})
         </div>
         
-        <div className="flex-1 flex flex-row lg:flex-col overflow-x-auto lg:overflow-y-auto gap-2 lg:gap-0 lg:space-y-2.5 px-1 py-1 custom-scrollbar">
+        <div ref={listRef} className="flex-1 flex flex-row lg:flex-col overflow-x-auto lg:overflow-y-auto gap-2 lg:gap-0 lg:space-y-2.5 px-1 py-1 custom-scrollbar">
           {mainImages.map((_file, idx) => {
             const isSelected = selectedIndices.has(idx);
             const isPreview = previewIndex === idx;
@@ -165,7 +166,7 @@ export default function ImageGallery() {
             
             return (
               <GalleryCard
-                key={idx}
+                key={previewUrls[idx] || idx}
                 idx={idx}
                 isSelected={isSelected}
                 isPreview={isPreview}
@@ -177,7 +178,6 @@ export default function ImageGallery() {
                 warmth={setting?.warmth}
                 onSelect={handleSelect}
                 onDelete={handleDelete}
-                cardRef={(el) => { itemRefs.current[idx] = el; }}
               />
             );
           })}

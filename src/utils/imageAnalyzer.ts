@@ -215,6 +215,9 @@ function analyzeImageLocallyWithVision(img: HTMLImageElement): LocalVisionResult
 
   ctx.drawImage(img, 0, 0, W, H);
   const imgData = ctx.getImageData(0, 0, W, H);
+  // Immediately release temporary canvas backing store
+  canvas.width = 0;
+  canvas.height = 0;
   const data = imgData.data;
 
   // 1. Grayscale Luminance
@@ -531,6 +534,8 @@ export const analyzeImageForEmptySpace = async (
           if (gCtx) {
             gCtx.drawImage(img, 0, 0, geminiCanvas.width, geminiCanvas.height);
             const geminiResult = await callGeminiVisionForPlacement(geminiCanvas, apiKey);
+            geminiCanvas.width = 0;
+            geminiCanvas.height = 0;
             if (geminiResult) {
               // MANDATORY VALIDATION: Check Gemini's suggestion against our solid furniture mask!
               const validation = localResult.checkCollision(geminiResult.numberPos);
@@ -673,10 +678,14 @@ export const extractImagePalette = (source: File | string): Promise<ImagePalette
         try {
           imgData = ctx.getImageData(0, 0, size, size);
         } catch {
+          canvas.width = 0;
+          canvas.height = 0;
           cleanup();
           resolve(fallback);
           return;
         }
+        canvas.width = 0;
+        canvas.height = 0;
         const data = imgData.data;
 
         // Redmean color distance helper (accurate perceptual color difference)

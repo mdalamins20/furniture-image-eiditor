@@ -1,5 +1,4 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import JSZip from 'jszip';
 import { SHOWROOMS, type ShowroomItem } from '../../types';
 import { subscribeShowrooms, loadShowrooms } from '../../services/showroomService';
 import { ShowroomManagerModal } from '../../components/Showroom/ShowroomManagerModal';
@@ -348,14 +347,25 @@ export default function BoostAdsModule() {
     images, selectedImageIds
   ]);
 
+  const takeSnapshotRef = useRef(takeSnapshot);
+  useEffect(() => {
+    takeSnapshotRef.current = takeSnapshot;
+  }, [takeSnapshot]);
+
+  const currentIndexRef = useRef(currentIndex);
+  useEffect(() => {
+    currentIndexRef.current = currentIndex;
+  }, [currentIndex]);
+
   const recordSnapshot = useCallback(() => {
-    const snap = takeSnapshot();
+    const snap = takeSnapshotRef.current();
     pastRef.current.push(snap);
-    if (pastRef.current.length > 40) pastRef.current.shift();
+    const maxSnapshots = (snap.images?.length || 0) > 200 ? 15 : 35;
+    if (pastRef.current.length > maxSnapshots) pastRef.current.shift();
     futureRef.current = [];
     setCanUndo(true);
     setCanRedo(false);
-  }, [takeSnapshot]);
+  }, []);
 
   // Apply current active card position to ALL images in gallery
   const handleApplyCardPosToAll = useCallback(() => {
@@ -372,13 +382,15 @@ export default function BoostAdsModule() {
     })));
   }, [images.length, activeImage, cardPos, recordSnapshot]);
 
-  const restoreSnapshot = (snap: BoostSnapshot) => {
-    if (snap.images && snap.images.length > 0) {
+  const restoreSnapshot = useCallback((snap: BoostSnapshot) => {
+    if (snap.images) {
       setImages(snap.images);
-      const activeIdx = snap.images[currentIndex] ? currentIndex : 0;
-      const targetImg = snap.images[activeIdx];
-      if (targetImg) {
-        syncSidebarToImage(targetImg);
+      if (snap.images.length > 0) {
+        const activeIdx = snap.images[currentIndexRef.current] ? currentIndexRef.current : 0;
+        const targetImg = snap.images[activeIdx];
+        if (targetImg) {
+          syncSidebarToImage(targetImg);
+        }
       }
     }
     if (snap.selectedImageIds && snap.selectedImageIds.length > 0) {
@@ -430,28 +442,27 @@ export default function BoostAdsModule() {
     if (snap.logoShadowColor !== undefined) setLogoShadowColor(snap.logoShadowColor);
     if (snap.logoShadowBlur !== undefined) setLogoShadowBlur(snap.logoShadowBlur);
     if (snap.logoShadowOffsetY !== undefined) setLogoShadowOffsetY(snap.logoShadowOffsetY);
-    if (snap.images) setImages(snap.images);
-  };
+  }, [syncSidebarToImage]);
 
   const handleUndo = useCallback(() => {
     if (pastRef.current.length === 0) return;
-    const current = takeSnapshot();
+    const current = takeSnapshotRef.current();
     const previous = pastRef.current.pop()!;
     futureRef.current.push(current);
     restoreSnapshot(previous);
     setCanUndo(pastRef.current.length > 0);
     setCanRedo(true);
-  }, [takeSnapshot, restoreSnapshot]);
+  }, [restoreSnapshot]);
 
   const handleRedo = useCallback(() => {
     if (futureRef.current.length === 0) return;
-    const current = takeSnapshot();
+    const current = takeSnapshotRef.current();
     const next = futureRef.current.pop()!;
     pastRef.current.push(current);
     restoreSnapshot(next);
     setCanUndo(true);
     setCanRedo(futureRef.current.length > 0);
-  }, [takeSnapshot, restoreSnapshot]);
+  }, [restoreSnapshot]);
 
   // Updates settings for only selected image(s) (or all if multiple/all are selected)
   const updateSettingsForSelected = useCallback((patch: Partial<AdImageSettings>) => {
@@ -681,98 +692,109 @@ export default function BoostAdsModule() {
     setUploadCurrentFileName(targetFiles[0]?.name || '');
     setUploadStepText('ছবিগুলো ইনপুট ও বিশ্লেষণ করা হচ্ছে...');
 
-    const newItems: AdImageItem[] = [];
+    const newItems: AdImageItem[] = new Array(total);
     const startIndex = isAppend ? images.length : 0;
     const startTime = Date.now();
+    const baseTimestamp = Date.now();
+    let done = 0;
+    let nextWorkerIdx = 0;
+    let lastUiUpdateTime = 0;
 
-    for (let i = 0; i < targetFiles.length; i++) {
-      const file = targetFiles[i];
-      const idx = startIndex + i;
-      setUploadCurrentFileName(file.name);
+    // Parallel worker pool (up to 6 concurrent images) -> 6x faster upload & zero UI jank!
+    const concurrency = Math.min(6, total);
+    const worker = async () => {
+      while (nextWorkerIdx < total) {
+        const i = nextWorkerIdx++;
+        const file = targetFiles[i];
+        const idx = startIndex + i;
 
-      // Strip all metadata, standardize resolution to 1920px, compress to ~250KB JPEG
-      const opt = await optimizeClientImage(file, 1920, 0.88);
-      const url = opt.url;
-      const detectedPrice = parsePriceFromFilename(file.name);
-      const generatedModel = generateModelNumber(startModelInput, idx);
-      const actualPrice = detectedPrice || '25,000/-';
-      const numericVal = extractNumericPrice(actualPrice);
-      const autoCut = formatBdNumber(calculateAutoCutPrice(numericVal, customLowMarkup, customMidMarkup, customHighMarkup));
+        // Strip all metadata, standardize resolution to 1920px, compress to ~250KB JPEG
+        const opt = await optimizeClientImage(file, 1920, 0.88);
+        const url = opt.url;
+        const detectedPrice = parsePriceFromFilename(file.name);
+        const generatedModel = generateModelNumber(startModelInput, idx);
+        const actualPrice = detectedPrice || '25,000/-';
+        const numericVal = extractNumericPrice(actualPrice);
+        const autoCut = formatBdNumber(calculateAutoCutPrice(numericVal, customLowMarkup, customMidMarkup, customHighMarkup));
 
-      newItems.push({
-        id: `${file.name}-${Date.now()}-${i}-${Math.random().toString(36).substring(2, 6)}`,
-        file: opt.file,
-        url,
-        name: opt.file.name,
-        modelNumber: generatedModel,
-        price: actualPrice,
-        cutPrice: autoCut,
-        cardPos: { ...cardPos },
-        logoPos: { ...logoPos },
-        pricePos: { ...pricePos },
-        settings: {
+        newItems[i] = {
+          id: `${file.name}-${baseTimestamp}-${i}-${Math.random().toString(36).substring(2, 6)}`,
+          file: opt.file,
+          url,
+          name: opt.file.name,
+          modelNumber: generatedModel,
+          price: actualPrice,
+          cutPrice: autoCut,
           cardPos: { ...cardPos },
           logoPos: { ...logoPos },
           pricePos: { ...pricePos },
-          cardScale,
-          logoSize,
-          priceScale,
-          cardOpacity,
-          cardTheme,
-          badgeDisplayStyle,
-          customBgColor,
-          customTextColor,
-          outlineThickness,
-          minimalTextColor,
-          fontFamily,
-          fontWeight,
-          fontStyle,
-          textDecoration,
-          textTransform,
-          lineHeight,
-          letterSpacing,
-          customRadius,
-          customPadX,
-          customPadY,
-          customTitleColor,
-          customMLabelColor,
-          customMValueColor,
-          customPLabelColor,
-          customCutPriceColor,
-          customActualPriceColor,
-          customPhoneColor,
-          actualPriceScale,
-          showLogo,
-          enableLogoShadow,
-          logoShadowColor,
-          logoShadowBlur,
-          logoShadowOffsetY,
-          showShowroomName,
-          showCutPrice,
-          showMainPriceInCard,
-          enableSeparatePrice,
-          priceBadgeStyle,
-          selectedShowroomName,
+          settings: {
+            cardPos: { ...cardPos },
+            logoPos: { ...logoPos },
+            pricePos: { ...pricePos },
+            cardScale,
+            logoSize,
+            priceScale,
+            cardOpacity,
+            cardTheme,
+            badgeDisplayStyle,
+            customBgColor,
+            customTextColor,
+            outlineThickness,
+            minimalTextColor,
+            fontFamily,
+            fontWeight,
+            fontStyle,
+            textDecoration,
+            textTransform,
+            lineHeight,
+            letterSpacing,
+            customRadius,
+            customPadX,
+            customPadY,
+            customTitleColor,
+            customMLabelColor,
+            customMValueColor,
+            customPLabelColor,
+            customCutPriceColor,
+            customActualPriceColor,
+            customPhoneColor,
+            actualPriceScale,
+            showLogo,
+            enableLogoShadow,
+            logoShadowColor,
+            logoShadowBlur,
+            logoShadowOffsetY,
+            showShowroomName,
+            showCutPrice,
+            showMainPriceInCard,
+            enableSeparatePrice,
+            priceBadgeStyle,
+            selectedShowroomName,
+          }
+        };
+
+        done++;
+        const now = Date.now();
+        // Throttle UI state updates to ~12 FPS so 1,000 images don't cause 6,000 re-renders
+        if (done === total || now - lastUiUpdateTime >= 85) {
+          lastUiUpdateTime = now;
+          const remaining = total - done;
+          const elapsedSec = Math.max(0.01, (now - startTime) / 1000);
+          const avgPerItem = elapsedSec / done;
+          const estLeft = Math.max(0, Math.round(remaining * avgPerItem));
+
+          setUploadCurrentFileName(opt.file.name);
+          setUploadProcessed(done);
+          setUploadRemaining(remaining);
+          setUploadEstimatedSec(estLeft);
+          setUploadProgress(Math.min(95, Math.round((done / total) * 90)));
+          setUploadStepText(`মডেল ও দাম সাজানো হচ্ছে (${done}/${total})`);
         }
-      });
-
-      const done = i + 1;
-      const remaining = total - done;
-      const elapsedSec = (Date.now() - startTime) / 1000;
-      const avgPerItem = elapsedSec / done;
-      const estLeft = Math.max(0, Math.round(remaining * avgPerItem));
-
-      setUploadProcessed(done);
-      setUploadRemaining(remaining);
-      setUploadEstimatedSec(estLeft);
-      setUploadProgress(Math.min(95, Math.round((done / total) * 90)));
-      setUploadStepText(`মডেল ও দাম সাজানো হচ্ছে (${done}/${total})`);
-
-      // Yield with requestAnimationFrame every 12 items for buttery-smooth non-blocking UI
-      if (i % 12 === 0 || i === fileList.length - 1) {
-        await new Promise(r => requestAnimationFrame(r));
       }
-    }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
     if (isAppend) {
       setImages(prev => [...prev, ...newItems]);
@@ -823,6 +845,89 @@ export default function BoostAdsModule() {
       ...item,
       modelNumber: generateModelNumber(startModelInput, idx)
     })));
+  };
+
+  // Alternate / Rotate Showroom Phone Numbers across images
+  // For 2 numbers [A, B]: Image 1 gets [A, B], Image 2 gets [B, A], Image 3 gets [A, B], etc.
+  const handleAlternateNumbers = () => {
+    if (images.length === 0) return;
+
+    const baseNumbers = (activeShowroom.numbers || '')
+      .split('\n')
+      .map(s => s.trim())
+      .filter(Boolean);
+
+    if (baseNumbers.length < 2) {
+      showDialog({
+        type: 'warning',
+        title: 'ফোন নম্বর অদলবদল সম্ভব নয়',
+        message: `শোরুমে বর্তমানে ${baseNumbers.length === 0 ? 'কোনো' : 'মাত্র ১টি'} ফোন নম্বর দেওয়া আছে। নম্বর অদলবদল (Alternate) করার জন্য কমপক্ষে ২টি ফোন নম্বর থাকতে হবে।`
+      });
+      return;
+    }
+
+    recordSnapshot();
+
+    // Determine target images: if multiple selected, apply to selected in order; otherwise apply to all images
+    const isMultiSelected = selectedImageIds.length > 1;
+    const targetSet = new Set(isMultiSelected ? selectedImageIds : images.map(img => img.id));
+
+    let seqIndex = 0;
+    setImages(prev => {
+      return prev.map(item => {
+        if (!targetSet.has(item.id)) return item;
+
+        const shift = seqIndex % baseNumbers.length;
+        const rotatedNumbers = [
+          ...baseNumbers.slice(shift),
+          ...baseNumbers.slice(0, shift)
+        ].join('\n');
+
+        seqIndex++;
+
+        return {
+          ...item,
+          customNumbers: rotatedNumbers,
+          settings: {
+            ...(item.settings || {}),
+            customNumbers: rotatedNumbers
+          }
+        };
+      });
+    });
+
+    const targetCount = isMultiSelected ? selectedImageIds.length : images.length;
+    showDialog({
+      type: 'success',
+      title: 'ফোন নম্বর সফলভাবে অদলবদল সম্পন্ন!',
+      message: `${targetCount}টি ছবিতে ফোন নম্বর ক্রমান্বয়ে অদলবদল (Alternate) করা হয়েছে। এখন একটি ছবিতে যে নম্বর উপরে থাকবে, পরের ছবিতে নিচের নম্বরটি উপরে চলে আসবে!`
+    });
+  };
+
+  // Reset phone numbers back to default showroom order
+  const handleResetNumbers = () => {
+    if (images.length === 0) return;
+    recordSnapshot();
+
+    const isMultiSelected = selectedImageIds.length > 1;
+    const targetSet = new Set(isMultiSelected ? selectedImageIds : images.map(img => img.id));
+
+    setImages(prev => prev.map(item => {
+      if (!targetSet.has(item.id)) return item;
+      const updatedSettings = { ...(item.settings || {}) };
+      delete updatedSettings.customNumbers;
+      return {
+        ...item,
+        customNumbers: undefined,
+        settings: updatedSettings
+      };
+    }));
+
+    showDialog({
+      type: 'info',
+      title: 'নম্বর রিসেট সম্পন্ন',
+      message: 'ছবিগুলোর ফোন নম্বর পুনরায় শোরুমের মূল ডিফল্ট ক্রমানুসারে ফিরিয়ে আনা হয়েছে।'
+    });
   };
 
   // Update Active Image Model, Price or CutPrice (with auto-sync across selected images)
@@ -1232,9 +1337,22 @@ export default function BoostAdsModule() {
         return;
       }
 
-      // 5. Arrow Key Movement (Nudge)
+      // 5. Arrow Key Navigation or Movement (Nudge)
       if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
         e.preventDefault();
+
+        // If no element is selected -> Navigate images left/right
+        if (!selectedElement) {
+          if (images.length > 1) {
+            if (e.key === 'ArrowLeft') {
+              handleSelectImageIndex(Math.max(0, currentIndex - 1));
+            } else if (e.key === 'ArrowRight') {
+              handleSelectImageIndex(Math.min(images.length - 1, currentIndex + 1));
+            }
+          }
+          return;
+        }
+
         recordSnapshot();
         const step = e.shiftKey ? 5 : 1;
 
@@ -1280,6 +1398,8 @@ export default function BoostAdsModule() {
       const blob = await new Promise<Blob | null>((resolve) => {
         exportCanvas.toBlob(resolve, 'image/jpeg', 0.95);
       });
+      exportCanvas.width = 0;
+      exportCanvas.height = 0;
       if (!blob) return;
 
       const blobUrl = URL.createObjectURL(blob);
@@ -1339,6 +1459,17 @@ export default function BoostAdsModule() {
 
     const startTime = Date.now();
     const total = images.length;
+    const usedFileNames = new Map<string, number>();
+    let lastExportUiUpdate = 0;
+
+    // Guarantee unique filenames so duplicate model numbers never silently overwrite each other
+    const getUniqueFileName = (rawModel: string, fallbackIndex: number): string => {
+      const base = (rawModel || `Item_${fallbackIndex + 1}`).trim().replace(/[/\\?%*:|"<>]/g, '-') || `Item_${fallbackIndex + 1}`;
+      const lower = base.toLowerCase();
+      const count = usedFileNames.get(lower) || 0;
+      usedFileNames.set(lower, count + 1);
+      return count === 0 ? `${base}.jpg` : `${base} (${count + 1}).jpg`;
+    };
 
     try {
       if (rootHandle) {
@@ -1349,18 +1480,6 @@ export default function BoostAdsModule() {
         for (let i = 0; i < total; i++) {
           const item = images[i];
           const done = i + 1;
-          const remaining = total - done;
-          const elapsedSec = (Date.now() - startTime) / 1000;
-          const avgPerItem = elapsedSec / done;
-          const estLeft = Math.max(0, Math.round(remaining * avgPerItem));
-
-          setUploadProcessed(done);
-          setUploadRemaining(remaining);
-          setUploadEstimatedSec(estLeft);
-          setUploadCurrentFileName(item.modelNumber || `Item_${done}`);
-          setUploadProgress(Math.min(95, Math.round((done / total) * 90)));
-          setUploadStepText(`ফোল্ডারে সেভ হচ্ছে (${done}/${total})`);
-          setBatchProgress({ current: done, total });
 
           await renderAdCanvas(offscreenCanvas, item, activeShowroom, {
             ...canvasOptions,
@@ -1375,18 +1494,34 @@ export default function BoostAdsModule() {
           });
 
           if (blob) {
-            const cleanModel = (item.modelNumber || `Item_${i + 1}`).trim().replace(/[/\\?%*:|"<>]/g, '-');
-            const fileName = `${cleanModel}.jpg`;
+            const fileName = getUniqueFileName(item.modelNumber, i);
             const fileHandle = await folderHandle.getFileHandle(fileName, { create: true });
             const writable = await fileHandle.createWritable();
             await writable.write(blob);
             await writable.close();
           }
 
-          if (i % 2 === 0 || i === total - 1) {
-            await new Promise(r => setTimeout(r, 16));
+          const now = Date.now();
+          if (done === total || now - lastExportUiUpdate >= 85) {
+            lastExportUiUpdate = now;
+            const remaining = total - done;
+            const elapsedSec = Math.max(0.01, (now - startTime) / 1000);
+            const avgPerItem = elapsedSec / done;
+            const estLeft = Math.max(0, Math.round(remaining * avgPerItem));
+
+            setUploadProcessed(done);
+            setUploadRemaining(remaining);
+            setUploadEstimatedSec(estLeft);
+            setUploadCurrentFileName(item.modelNumber || `Item_${done}`);
+            setUploadProgress(Math.min(95, Math.round((done / total) * 90)));
+            setUploadStepText(`ফোল্ডারে সেভ হচ্ছে (${done}/${total})`);
+            setBatchProgress({ current: done, total });
+            await new Promise(r => requestAnimationFrame(r));
           }
         }
+
+        offscreenCanvas.width = 0;
+        offscreenCanvas.height = 0;
 
         setUploadProgress(100);
         setUploadStepText('সবগুলো ছবি সফলভাবে সেভ হয়েছে!');
@@ -1402,6 +1537,7 @@ export default function BoostAdsModule() {
         // Fallback for network IP (e.g. http://192.168... where Chrome locks showDirectoryPicker)
         // Or if directory picker is not supported:
         // Package inside a neat folder in ZIP so Chrome NEVER blocks it with "Insecure download blocked"!
+        const { default: JSZip } = await import('jszip');
         const zip = new JSZip();
         const showroomFolder = zip.folder(showroomFolderName) || zip;
         const offscreenCanvas = document.createElement('canvas');
@@ -1409,18 +1545,6 @@ export default function BoostAdsModule() {
         for (let i = 0; i < total; i++) {
           const item = images[i];
           const done = i + 1;
-          const remaining = total - done;
-          const elapsedSec = (Date.now() - startTime) / 1000;
-          const avgPerItem = elapsedSec / done;
-          const estLeft = Math.max(0, Math.round(remaining * avgPerItem));
-
-          setUploadProcessed(done);
-          setUploadRemaining(remaining);
-          setUploadEstimatedSec(estLeft);
-          setUploadCurrentFileName(item.modelNumber || `Item_${done}`);
-          setUploadProgress(Math.min(92, Math.round((done / total) * 90)));
-          setUploadStepText(`ZIP ফাইলে যুক্ত হচ্ছে (${done}/${total})`);
-          setBatchProgress({ current: done, total });
 
           await renderAdCanvas(offscreenCanvas, item, activeShowroom, {
             ...canvasOptions,
@@ -1435,17 +1559,34 @@ export default function BoostAdsModule() {
           });
 
           if (blob) {
-            const cleanModel = (item.modelNumber || `Item_${i + 1}`).trim().replace(/[/\\?%*:|"<>]/g, '-');
-            showroomFolder.file(`${cleanModel}.jpg`, blob);
+            const fileName = getUniqueFileName(item.modelNumber, i);
+            showroomFolder.file(fileName, blob);
           }
 
-          if (i % 2 === 0 || i === total - 1) {
-            await new Promise(r => setTimeout(r, 16));
+          const now = Date.now();
+          if (done === total || now - lastExportUiUpdate >= 85) {
+            lastExportUiUpdate = now;
+            const remaining = total - done;
+            const elapsedSec = Math.max(0.01, (now - startTime) / 1000);
+            const avgPerItem = elapsedSec / done;
+            const estLeft = Math.max(0, Math.round(remaining * avgPerItem));
+
+            setUploadProcessed(done);
+            setUploadRemaining(remaining);
+            setUploadEstimatedSec(estLeft);
+            setUploadCurrentFileName(item.modelNumber || `Item_${done}`);
+            setUploadProgress(Math.min(92, Math.round((done / total) * 90)));
+            setUploadStepText(`ZIP ফাইলে যুক্ত হচ্ছে (${done}/${total})`);
+            setBatchProgress({ current: done, total });
+            await new Promise(r => requestAnimationFrame(r));
           }
         }
 
+        offscreenCanvas.width = 0;
+        offscreenCanvas.height = 0;
+
         setUploadStepText('ZIP ফাইল সংকুচিত করা হচ্ছে, একটু অপেক্ষা করুন...');
-        const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' }, (meta) => {
+        const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' }, (meta: { percent: number }) => {
           setUploadProgress(Math.min(99, 92 + Math.round(meta.percent * 0.07)));
         });
 
@@ -1495,6 +1636,12 @@ export default function BoostAdsModule() {
         selectedShowroomName={selectedShowroomName}
         onSelectShowroom={(name) => {
           applySettingChange('selectedShowroomName', name, setSelectedShowroomName);
+          // Clear previous showroom's custom/alternated numbers so new showroom's numbers apply cleanly
+          setImages(prev => prev.map(item => ({
+            ...item,
+            customNumbers: undefined,
+            settings: item.settings ? { ...item.settings, customNumbers: undefined } : undefined
+          })));
         }}
         activeShowroom={activeShowroom}
         showrooms={showrooms}
@@ -1502,6 +1649,7 @@ export default function BoostAdsModule() {
         startModelInput={startModelInput}
         onStartModelInputChange={setStartModelInput}
         onReapplyModelSeries={handleReapplyModelSeries}
+        onAlternateNumbers={handleAlternateNumbers}
         hasImages={images.length > 0}
         isProcessing={isProcessing}
         onOpenShortcuts={() => setShowShortcutsModal(true)}
@@ -1527,6 +1675,8 @@ export default function BoostAdsModule() {
           onUpdateActiveField={updateActiveImageField}
           fileInputRef={fileInputRef}
           onShowroomNumbersChange={handleShowroomNumbersChange}
+          onAlternateNumbers={handleAlternateNumbers}
+          onResetNumbers={handleResetNumbers}
           showCutPrice={showCutPrice}
           onToggleCutPrice={(val) => applySettingChange('showCutPrice', val, setShowCutPrice)}
           showMainPriceInCard={showMainPriceInCard}

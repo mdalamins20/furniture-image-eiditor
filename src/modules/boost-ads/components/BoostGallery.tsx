@@ -11,7 +11,6 @@ interface GalleryItemProps {
   onItemClick: (idx: number, e: React.MouseEvent) => void;
   onToggleItemSelect: (id: string, e: React.MouseEvent) => void;
   onDeleteImage: (idx: number, e: React.MouseEvent) => void;
-  itemRef: (el: HTMLDivElement | null) => void;
 }
 
 const GalleryItem = React.memo<GalleryItemProps>(({
@@ -23,12 +22,12 @@ const GalleryItem = React.memo<GalleryItemProps>(({
   onItemClick,
   onToggleItemSelect,
   onDeleteImage,
-  itemRef
 }) => {
   return (
     <div
-      ref={itemRef}
+      data-boost-idx={idx}
       onClick={(e) => onItemClick(idx, e)}
+      style={{ contentVisibility: 'auto', containIntrinsicSize: '150px' }}
       className={`relative group shrink-0 w-28 lg:w-full rounded-xl overflow-hidden cursor-pointer border-2 transition-all ${
         isActive 
           ? 'border-blue-600 ring-2 ring-blue-500/30 shadow-md scale-[1.01] z-10' 
@@ -44,6 +43,7 @@ const GalleryItem = React.memo<GalleryItemProps>(({
           alt={item.name} 
           className="w-full h-full object-cover block"
           loading="lazy"
+          decoding="async"
         />
 
         {/* Top-Left: Checkbox for Multi-Select */}
@@ -97,15 +97,25 @@ const GalleryItem = React.memo<GalleryItemProps>(({
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1 mt-0.5">
-          {item.cutPrice && (
-            <span className="text-[9px] text-rose-500 line-through truncate font-medium">
-              {item.cutPrice}
+        <div className="flex items-center justify-between gap-1 mt-0.5">
+          <div className="flex items-center gap-1 min-w-0">
+            {item.cutPrice && (
+              <span className="text-[9px] text-rose-500 line-through truncate font-medium">
+                {item.cutPrice}
+              </span>
+            )}
+            <span className="text-[9px] font-bold text-blue-600 truncate font-mono">
+              {item.price || '—'}
+            </span>
+          </div>
+          {item.customNumbers && (
+            <span 
+              className="text-[8px] bg-amber-50 text-amber-700 border border-amber-200/80 font-mono font-bold px-1 py-0.2 rounded-xs shrink-0"
+              title={`এই ছবির নম্বর:\n${item.customNumbers}`}
+            >
+              ⇅ নম্বর
             </span>
           )}
-          <span className="text-[9px] font-bold text-blue-600 truncate font-mono">
-            {item.price || '—'}
-          </span>
         </div>
       </div>
     </div>
@@ -120,7 +130,8 @@ const GalleryItem = React.memo<GalleryItemProps>(({
          prev.item.name === next.item.name &&
          prev.item.modelNumber === next.item.modelNumber &&
          prev.item.price === next.item.price &&
-         prev.item.cutPrice === next.item.cutPrice;
+         prev.item.cutPrice === next.item.cutPrice &&
+         prev.item.customNumbers === next.item.customNumbers;
 });
 
 interface BoostGalleryProps {
@@ -144,12 +155,16 @@ export const BoostGallery: React.FC<BoostGalleryProps> = React.memo(({
   onDeleteImage,
   appendFileInputRef,
 }) => {
-  const itemRefs = React.useRef<(HTMLDivElement | null)[]>([]);
+  const listRef = React.useRef<HTMLDivElement | null>(null);
+
+  // O(1) lookup Set instead of O(N) array.includes() per item (eliminates O(N^2) slowdown on 1,000 images)
+  const selectedIdSet = React.useMemo(() => new Set(selectedImageIds), [selectedImageIds]);
 
   // Automatically scroll active thumbnail into view when switching images
   React.useEffect(() => {
-    if (itemRefs.current[currentIndex]) {
-      itemRefs.current[currentIndex]?.scrollIntoView({
+    const activeEl = listRef.current?.querySelector<HTMLDivElement>(`[data-boost-idx="${currentIndex}"]`);
+    if (activeEl) {
+      activeEl.scrollIntoView({
         block: 'nearest',
         inline: 'nearest',
         behavior: 'smooth'
@@ -214,19 +229,18 @@ export const BoostGallery: React.FC<BoostGalleryProps> = React.memo(({
       </div>
 
       {/* Vertical / Horizontal Adaptive Scrollable Thumbnail List */}
-      <div className="flex-1 p-2 gap-2 custom-scrollbar flex flex-row lg:flex-col overflow-x-auto lg:overflow-x-hidden overflow-y-hidden lg:overflow-y-auto">
+      <div ref={listRef} className="flex-1 p-2 gap-2 custom-scrollbar flex flex-row lg:flex-col overflow-x-auto lg:overflow-x-hidden overflow-y-hidden lg:overflow-y-auto">
         {images.map((item, idx) => (
           <GalleryItem
             key={item.id}
             item={item}
             idx={idx}
             isActive={idx === currentIndex}
-            isSelected={selectedImageIds.includes(item.id)}
+            isSelected={selectedIdSet.has(item.id)}
             isMultiSelectMode={isMultiSelectMode}
             onItemClick={onItemClick}
             onToggleItemSelect={onToggleItemSelect}
             onDeleteImage={onDeleteImage}
-            itemRef={(el) => { itemRefs.current[idx] = el; }}
           />
         ))}
       </div>

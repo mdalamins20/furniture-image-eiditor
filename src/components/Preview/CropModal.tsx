@@ -16,10 +16,8 @@ export default function CropModal({ imageUrl, onClose, onSave }: CropModalProps)
   const [aspect, setAspect] = useState<number | undefined>(undefined);
   const imageRef = useRef<HTMLImageElement>(null);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
-    setMounted(true);
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = 'auto';
@@ -67,6 +65,8 @@ export default function CropModal({ imageUrl, onClose, onSave }: CropModalProps)
       );
 
       canvas.toBlob((blob) => {
+        canvas.width = 0;
+        canvas.height = 0;
         if (blob) {
           onSave(blob);
         }
@@ -111,7 +111,7 @@ export default function CropModal({ imageUrl, onClose, onSave }: CropModalProps)
     }
   };
 
-  if (!mounted) return null;
+  if (typeof document === 'undefined') return null;
 
   return createPortal(
     <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 sm:p-8 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">

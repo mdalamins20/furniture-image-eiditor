@@ -19,6 +19,8 @@ interface BoostSidebarProps {
   onUpdateActiveField: (field: 'modelNumber' | 'price' | 'cutPrice', value: string) => void;
   fileInputRef: RefObject<HTMLInputElement | null>;
   onShowroomNumbersChange?: (numbers: string) => void;
+  onAlternateNumbers?: () => void;
+  onResetNumbers?: () => void;
   // Price Toggles on Card
   showCutPrice: boolean;
   onToggleCutPrice: (checked: boolean) => void;
@@ -180,6 +182,8 @@ export const BoostSidebar: React.FC<BoostSidebarProps> = (props) => {
             onUpdateActiveField={props.onUpdateActiveField}
             fileInputRef={props.fileInputRef}
             onShowroomNumbersChange={props.onShowroomNumbersChange}
+            onAlternateNumbers={props.onAlternateNumbers}
+            onResetNumbers={props.onResetNumbers}
           />
         )}
 

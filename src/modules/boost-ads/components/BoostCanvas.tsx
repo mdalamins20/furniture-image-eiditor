@@ -108,10 +108,8 @@ export const BoostCanvas: React.FC<BoostCanvasProps> = React.memo(({
   }
 
   useEffect(() => {
-    if (!activeImage?.url) {
-      setImageAspectRatio(null);
-      return;
-    }
+    const url = activeImage?.url;
+    if (!url) return;
     let isCurrent = true;
     const img = new Image();
     img.onload = () => {
@@ -119,15 +117,14 @@ export const BoostCanvas: React.FC<BoostCanvasProps> = React.memo(({
         setImageAspectRatio(img.naturalWidth / img.naturalHeight);
       }
     };
-    img.src = activeImage.url;
-    if (img.complete && img.naturalWidth && img.naturalHeight) {
-      setImageAspectRatio(img.naturalWidth / img.naturalHeight);
-    }
+    img.src = url;
 
     return () => {
       isCurrent = false;
     };
   }, [activeImage?.url]);
+
+  const effectiveAspectRatio = activeImage?.url ? imageAspectRatio : null;
 
   return (
     <div 
@@ -309,7 +306,7 @@ export const BoostCanvas: React.FC<BoostCanvasProps> = React.memo(({
           >
             <div 
               style={{
-                aspectRatio: imageAspectRatio ? `${imageAspectRatio}` : undefined,
+                aspectRatio: effectiveAspectRatio ? `${effectiveAspectRatio}` : undefined,
                 transform: `scale(${zoomScale})`,
                 transformOrigin: 'center center',
                 transition: isDragging || isPanning ? 'none' : 'transform 0.15s ease-out'

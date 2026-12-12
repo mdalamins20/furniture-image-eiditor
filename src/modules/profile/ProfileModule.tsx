@@ -38,7 +38,6 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({ onBackToStudio }) 
 
   // Real-time Firestore & LocalStorage subscription
   useEffect(() => {
-    setIsLoading(true);
     const unsubscribe = subscribeShowrooms(user?.uid || null, (items) => {
       setShowrooms(items);
       setIsLoading(false);

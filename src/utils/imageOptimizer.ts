@@ -71,6 +71,11 @@ export async function optimizeClientImage(
 
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) {
+      if ('close' in drawSource && typeof drawSource.close === 'function') {
+        drawSource.close();
+      }
+      canvas.width = 0;
+      canvas.height = 0;
       const url = URL.createObjectURL(file);
       return { file, url, width: sourceWidth, height: sourceHeight };
     }
@@ -88,6 +93,10 @@ export async function optimizeClientImage(
     const blob = await new Promise<Blob | null>((resolve) => {
       canvas.toBlob(resolve, 'image/jpeg', quality);
     });
+
+    // Immediately release GPU/RAM backing store of the temporary canvas (critical for 1,000-image batches)
+    canvas.width = 0;
+    canvas.height = 0;
 
     if (!blob) {
       const url = URL.createObjectURL(file);

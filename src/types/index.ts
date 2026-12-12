@@ -138,6 +138,16 @@ export interface ShowroomItem {
 export const SHOWROOMS: ShowroomItem[] = [];
 
 export const FONTS = [
+  // Local Custom Regular Fonts (/public/fonts)
+  { name: 'Aldrich', family: '"Aldrich", sans-serif' },
+  { name: 'Amethysta', family: '"Amethysta", serif' },
+  { name: 'Carter One', family: '"Carter One", display, sans-serif' },
+  { name: 'PT Serif', family: '"PT Serif", serif' },
+  { name: 'PT Serif Caption', family: '"PT Serif Caption", serif' },
+  { name: 'Quantico', family: '"Quantico", sans-serif' },
+  { name: 'Rye', family: '"Rye", serif' },
+  { name: 'Vast Shadow', family: '"Vast Shadow", serif' },
+
   // User Requested Custom Fonts (With Exact Names + High-Quality Google Font Fallbacks)
   { name: 'Kalpurush', family: '"Kalpurush", "Hind Siliguri", sans-serif' },
   { name: 'Century', family: '"Century", "PT Serif", serif' },

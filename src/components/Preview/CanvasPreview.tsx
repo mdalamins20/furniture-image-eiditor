@@ -4,7 +4,6 @@ import { useEditorContext } from '../../context/EditorContext';
 import CropModal from './CropModal';
 import ImageProcessingOverlay from '../Common/ImageProcessingOverlay';
 import InAppDialog from '../Common/InAppDialog';
-import JSZip from 'jszip';
 import type { ImageSetting } from '../../types';
 import { SHOWROOMS } from '../../types';
 
@@ -192,8 +191,9 @@ export default function CanvasPreview() {
 
   const hasActiveImage = previewUrls.length > 0 && !!previewUrls[previewIndex];
 
+  const currentImgSetting = imageSettings[previewIndex];
   const currentSetting: ImageSetting = useMemo(() => {
-    if (imageSettings[previewIndex]) return imageSettings[previewIndex];
+    if (currentImgSetting) return currentImgSetting;
     return {
       logoPos: defaultLogoPos || { x: 12, y: 12 },
       numberPos: defaultNumberPos || { x: 50, y: 88 },
@@ -246,7 +246,7 @@ export default function CanvasPreview() {
       assignedShowroom: selectedShowroom ? SHOWROOMS.find(s => s.name === selectedShowroom) : undefined
     };
   }, [
-    imageSettings[previewIndex], previewIndex, defaultLogoPos, defaultNumberPos, defaultWatermarkPos,
+    currentImgSetting, defaultLogoPos, defaultNumberPos, defaultWatermarkPos,
     logoUrl, logoSize, enableLogoShadow, logoShadowColor, logoShadowBlur, logoShadowIntensity,
     numberText, numberSize, fontFamily, letterSpacing, lineHeight, fontWeight, fontStyle,
     textDecoration, textTransform, padX, padY, customRadius, numberColor, numberBgColor,
@@ -429,6 +429,7 @@ export default function CanvasPreview() {
 
     const targetEl = e.currentTarget as HTMLElement;
     const elRect = targetEl.getBoundingClientRect();
+    let rafId: number | null = null;
 
     const onMove = (moveEvent: MouseEvent | TouchEvent) => {
       const rect = container.getBoundingClientRect();
@@ -448,10 +449,20 @@ export default function CanvasPreview() {
 
       const pos = { x: xPercent, y: yPercent };
       dragPosRef.current = pos;
-      setLocalDragPos(pos);
+
+      if (rafId === null) {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          if (dragPosRef.current) setLocalDragPos(dragPosRef.current);
+        });
+      }
     };
 
     const onEnd = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('touchmove', onMove);
       document.removeEventListener('mouseup', onEnd);
@@ -660,8 +671,10 @@ export default function CanvasPreview() {
       }
 
       let globalLogoImg: HTMLImageElement | null = null;
+      const logoImgCache = new Map<string, HTMLImageElement>();
       if (logoUrl) {
         globalLogoImg = await loadImage(logoUrl);
+        logoImgCache.set(logoUrl, globalLogoImg);
       }
 
       const mimeType = downloadFormat === 'jpeg' ? 'image/jpeg' : (downloadFormat === 'png' ? 'image/png' : 'image/webp');
@@ -678,11 +691,16 @@ export default function CanvasPreview() {
       }
 
       const cleanShowroomFolder = globalShowroomName.replace(/[/\\?%*:|"<>]/g, '_').trim() || 'Furniture';
-      const zip = useZipMode ? new JSZip() : null;
+      let zip: any = null;
+      if (useZipMode) {
+        const { default: JSZip } = await import('jszip');
+        zip = new JSZip();
+      }
       const zipFolder = zip ? zip.folder(cleanShowroomFolder) || zip : null;
 
       const startTime = Date.now();
       const total = mainImages.length;
+      let lastExportUiUpdate = 0;
 
       for (let i = 0; i < total; i++) {
         try {
@@ -783,7 +801,12 @@ export default function CanvasPreview() {
 
           let currentLogoImg = globalLogoImg;
           if (currentSetting.logoUrl && currentSetting.logoUrl !== logoUrl) {
-            currentLogoImg = await loadImage(currentSetting.logoUrl);
+            if (logoImgCache.has(currentSetting.logoUrl)) {
+              currentLogoImg = logoImgCache.get(currentSetting.logoUrl)!;
+            } else {
+              currentLogoImg = await loadImage(currentSetting.logoUrl);
+              logoImgCache.set(currentSetting.logoUrl, currentLogoImg);
+            }
           }
 
           if (currentLogoImg && currentLogoImg.width > 0) {
@@ -848,27 +871,32 @@ export default function CanvasPreview() {
         }
 
         const done = i + 1;
-        const remaining = total - done;
-        const elapsedSec = (Date.now() - startTime) / 1000;
-        const avgPerItem = elapsedSec / done;
-        const estLeft = Math.max(0, Math.round(remaining * avgPerItem));
+        const now = Date.now();
+        // Throttle React progress updates to ~12 FPS & yield only when needed (much faster bulk export)
+        if (done === total || now - lastExportUiUpdate >= 85) {
+          lastExportUiUpdate = now;
+          const remaining = total - done;
+          const elapsedSec = Math.max(0.01, (now - startTime) / 1000);
+          const avgPerItem = elapsedSec / done;
+          const estLeft = Math.max(0, Math.round(remaining * avgPerItem));
 
-        setExportProgress(Math.min(95, Math.round((done / total) * 90)));
-        setExportProcessed(done);
-        setExportRemaining(remaining);
-        setExportEstimatedSeconds(estLeft);
-        setExportCurrentFile(mainImages[i]?.name || `Image_${i + 1}`);
-        setExportStepText(useZipMode ? `ZIP ফাইলে যুক্ত হচ্ছে (${done}/${total})` : `ফোল্ডারে সেভ হচ্ছে (${done}/${total})`);
-
-        // Yield to event loop every 2 images for smooth UI and GC
-        if (i % 2 === 0 || i === total - 1) {
-          await new Promise(r => setTimeout(r, 16));
+          setExportProgress(Math.min(95, Math.round((done / total) * 90)));
+          setExportProcessed(done);
+          setExportRemaining(remaining);
+          setExportEstimatedSeconds(estLeft);
+          setExportCurrentFile(mainImages[i]?.name || `Image_${i + 1}`);
+          setExportStepText(useZipMode ? `ZIP ফাইলে যুক্ত হচ্ছে (${done}/${total})` : `ফোল্ডারে সেভ হচ্ছে (${done}/${total})`);
+          await new Promise(r => requestAnimationFrame(r));
         }
       }
 
+      // Free GPU/RAM backing store of hidden export canvas
+      canvas.width = 0;
+      canvas.height = 0;
+
       if (zip) {
         setExportStepText('ZIP ফাইল সংকুচিত করা হচ্ছে, একটু অপেক্ষা করুন...');
-        const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' }, (metadata) => {
+        const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' }, (metadata: { percent: number }) => {
           setExportProgress(Math.min(99, 90 + Math.round(metadata.percent * 0.09)));
         });
 
